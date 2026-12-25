@@ -7,36 +7,92 @@ from content_generator.env_config import FILE_ENUMERATE_PATTERN
 BASE = pathlib.Path(__file__).resolve().parent.parent
 
 
-def get_metadata_prefixes():
-    """Get prefixes from all replacement metadata files.
-    Return:
-        dict: list of unique prefixes
+# A splice marker wraps the words it may replace. Pipes are the legal ends of
+# the autocomplete query: [what will|make|me happy] can query "what will",
+# "what will make", or "what will make me".
+SPAN_RE = re.compile(r"\[([^\[\]]*)\]")
+
+
+def marker_parts(inner):
+    """Split a marker body into its pipe-separated segments."""
+    return [part.strip() for part in inner.split("|")]
+
+
+def marker_prefixes(inner):
+    """Return every autocomplete query a marker can send.
+
+    Each query is a leading run of segments, so the last segment is only ever
+    the tail of the phrase. An empty final segment means the whole phrase is a
+    query, as in [I am smart|].
     """
-    letters = list(BASE.glob(f"data/love_letters/metadata/{FILE_ENUMERATE_PATTERN}.txt"))
-    profiles = list(BASE.glob(f"data/date_profiles/metadata/{FILE_ENUMERATE_PATTERN}.txt"))
+    if "|" not in inner:
+        raise ValueError(f"splice marker is missing a query cut: [{inner}]")
+
+    parts = marker_parts(inner)
+    prefixes = []
+    for i in range(1, len(parts)):
+        prefix = " ".join(part for part in parts[:i] if part)
+        if prefix:
+            prefixes.append(prefix)
+
+    if not prefixes:
+        raise ValueError(f"splice marker has no query: [{inner}]")
+    return prefixes
+
+
+def marker_plain(inner):
+    """Return the phrase a marker stands for, with the pipes removed."""
+    return " ".join(part for part in marker_parts(inner) if part)
+
+
+def plain_markers(text):
+    """Rewrite every splice marker as its original phrase."""
+    return SPAN_RE.sub(lambda match: marker_plain(match.group(1)), text)
+
+
+def render_markers(text, chosen, suggest):
+    """Replace splice markers, walking the text once from left to right.
+
+    Markers whose indexes are in `chosen` are passed to `suggest`. `suggest`
+    returns the replacement text, or None to keep the original phrase. Every
+    other marker is written as its original phrase.
+    """
+    matches = list(SPAN_RE.finditer(text))
+    chunks = []
+    cursor = 0
+    for index, match in enumerate(matches):
+        chunks.append(text[cursor:match.start()])
+        inner = match.group(1)
+        replacement = suggest(inner) if index in chosen else None
+        chunks.append(marker_plain(inner) if replacement is None else replacement)
+        cursor = match.end()
+    chunks.append(text[cursor:])
+    return "".join(chunks)
+
+
+def prefixes_in_text(text):
+    """Return every autocomplete query marked in `text`."""
+    prefixes = []
+    for match in SPAN_RE.finditer(text):
+        prefixes.extend(marker_prefixes(match.group(1)))
+    return prefixes
+
+
+def get_metadata_prefixes():
+    """Get autocomplete queries from letter templates and profile titles.
+    Return:
+        list: unique queries, lowercased
+    """
+    letters = list(BASE.glob(f"data/love_letters/letters/{FILE_ENUMERATE_PATTERN}.md"))
+    profiles = list(BASE.glob(f"data/date_profiles/letters/{FILE_ENUMERATE_PATTERN}.md"))
     path_to_titles = BASE / "data" / "date_profiles" / "titles.txt"
 
     prefixes = []
-    # get prefixes from replacement templates
     for file_ in letters + profiles:
-        with open(file_) as f:
-            extracts = [
-                split_metadata_token(row)[0].lower()
-                for row in f.readlines()
-                if row.strip()
-            ]
-            prefixes.extend(extracts)
+        prefixes.extend(prefixes_in_text(file_.read_text()))
 
-    # add title prefixes
-    with open(path_to_titles) as f:
-        extracts = [
-            extract_tokens_from_brackets(row)[0].lower()
-            for row in f.readlines()
-            if row.strip() and ";" in row
-        ]
-        prefixes.extend(extracts)
-
-    return list(set(prefixes))
+    prefixes.extend(prefixes_in_text(path_to_titles.read_text()))
+    return list({prefix.lower() for prefix in prefixes})
 
 def clean_autocomplete_suggestion(suggestion):
     """Remove selected keywords from autocomplete suggestions.
@@ -88,27 +144,6 @@ def cleanup_extra_whitespace(s):
         s = s.replace(old, replacement)
 
     return s
-
-def split_metadata_token(token):
-    """Metadata files in data/love_letters/metadata and data/date_profiles/metadata
-    consist of ";" delimited lines of the form
-        prefix;stub
-    Split such a line into the two pieces
-    """
-    split = token.split(";")
-    return split[0], split[1].strip()  # ensure no whitespace at the end of stub
-
-def extract_tokens_from_brackets(line):
-    """Extract the prefix part from a string with a [prefix;stub] pattern.
-    Args:
-        line (str): A string that may contain a "[prefix;stub]" pattern
-
-    Returns:
-        str: The extracted prefix
-    """
-    match = re.search(r'\[(.*?);(.*?)\]', line)
-    if match:
-        return match.group(1), match.group(2)
 
 def format_sources_to_html():
     """Read list of sources from the SOURCES file and format as html.

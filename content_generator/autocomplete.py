@@ -52,59 +52,46 @@ def generate_letter(type_):
 
 	return {"html": html, "template": template}
 
+def splice_marker(inner, bold=True):
+	"""Replace one splice marker with an autocomplete suggestion.
+
+	Picks one of the marker's query cuts at random. Returns None when the cache
+	has nothing new to say, so the caller keeps the original phrase.
+	"""
+	prefix = random.choice(utils.marker_prefixes(inner))
+	choices = autocomplete_cache.get(prefix.lower()) or []
+	if not choices:
+		return None
+
+	new = utils.clean_autocomplete_suggestion(random.choice(choices))
+	if not new or new.lower().strip() == prefix.lower().strip():
+		return None
+
+	# Suggestions come back lowercase. Match a query that opened a sentence.
+	if prefix[:1].isupper():
+		new = new.capitalize()
+
+	if bold:
+		new = f"**{new}**"
+	return new
+
+
 def fill_template(template, splice_percentage=0.85):
-	"""Fill a templated date profile or love letter. Chooses a random number of tokens
-	in the corresponding metadata file and fills the original template with autocompleted
-	results.
+	"""Fill a templated date profile or love letter.
+
+	About `splice_percentage` of the `[query|rest]` markers are replaced with
+	autocomplete suggestions. The rest are written as the original phrase.
 	Args:
 		template (str): path to template file
-		splice_percentage (float): percentage of valid queries to pass to autocomplete
+		splice_percentage (float): fraction of markers to pass to autocomplete
 	Returns:
 		str: the filled template
 	"""
-	with open(template) as f:
-		text = f.read()
-
-	# read the matching metadata file
-	template_folder = template.parent
-	metadata_file = template_folder / ".." / "metadata" / f"{template.stem}.txt"
-
-	with open(metadata_file) as f:
-		metadata = [row for row in f.readlines() if row.strip()]
-
-	# randomly choose which tokens in metadata to switch
-	n = int(splice_percentage * len(metadata))
-	query_tokens = random.sample(metadata, n)
-	
-	for token in query_tokens:
-		 # Tokens are lines of the form "prefix;stub" where prefix is passed to the API
-		 # and the result is used to overwrite the original prefix + stub.
-		prefix, stub = utils.split_metadata_token(token)
-
-		# cache keys are lowercase (autocomplete is case insensitive)
-		prefix = prefix.lower()
-		autocomplete_choices = autocomplete_cache[prefix]
-		if autocomplete_choices:
-			new = random.choice(autocomplete_choices)
-			new = utils.clean_autocomplete_suggestion(new)
-
-			# Cleanup may have lead to the chosen suggestion being the same as the original,
-			# if so, skip to the next token.
-			if new.lower().strip() == prefix.strip():
-				continue
-
-			# Check if first word of autocompleted result should be capitalized
-			if prefix == prefix.capitalize():
-				new = new.capitalize()
-
-			# Replace the full token with the autocompleted result
-			old = "{} {}".format(prefix, stub).strip()  # stub may be empty, in that case strip the extra whitespace
-
-			# Set markdown bolding for the replacing autocomplete suggestion
-			new = "**{}**".format(new)
-			text = text.replace(old, new, 1) # in case there are many, replace only the first instance
-
-	return text
+	text = Path(template).read_text()
+	matches = list(utils.SPAN_RE.finditer(text))
+	n = int(splice_percentage * len(matches))
+	chosen = set(random.sample(range(len(matches)), n))
+	return utils.render_markers(text, chosen, lambda inner: splice_marker(inner, bold=True))
 
 def get_autocomplete_suggestions(prefixes):
 	"""Get autocomplete suggestions for a list of query strings.
@@ -133,54 +120,47 @@ def refresh_and_upload_cache():
 	suggestion_cache = get_autocomplete_suggestions(prefixes)
 	gcs_utils.upload_autocomplete_cache(suggestion_cache)
 
+def title_case(title):
+	"""Title-case a line without capitalizing the letter after an apostrophe."""
+	capitalized = title.title()
+	chars = []
+	for i, char in enumerate(capitalized):
+		if i > 0 and capitalized[i - 1] in ("'", "`"):
+			chars.append(char.lower())
+		else:
+			chars.append(char)
+	return "".join(chars)
+
+
 def generate_title():
 	"""Generate a random title from the title file.
-	Title can either be an original title or a title
-	with autocompleted terms.
+
+	A title with no splice marker is used as written. A marked title keeps its
+	original wording about 15% of the time. Otherwise every marker is spliced
+	and the whole title is title-cased.
 	Returns:
 		str: the generated title
 	"""
 	path_to_titles = Path(utils.BASE) / "data" / "date_profiles" / "titles.txt"
-	with open(path_to_titles) as f:
-		template_title = random.choice(f.readlines()).strip()
+	lines = [line.strip() for line in path_to_titles.read_text().splitlines() if line.strip()]
+	template_title = random.choice(lines)
 
-		# remove the markup characters
-		replacements = {
-			"[": "",
-			"]": "",
-			";": " "
-		}
-		title = template_title.translate(str.maketrans(replacements))
+	if "[" not in template_title:
+		return template_title
 
-
-	# Randomly choose to either use the title as is, or autocomplete
-	# it (assuming it contains a prefix to replace).
-	if ";" not in template_title:
-		return title
-
+	# Same odds as before: most marked titles are autocompleted.
 	if random.random() > 0.85:
+		return utils.plain_markers(template_title)
+
+	matches = list(utils.SPAN_RE.finditer(template_title))
+	title = utils.render_markers(
+		template_title,
+		set(range(len(matches))),
+		lambda inner: splice_marker(inner, bold=False),
+	)
+	if title == utils.plain_markers(template_title):
 		return title
-
-	prefix, stub = utils.extract_tokens_from_brackets(template_title)
-	autocomplete_choices = autocomplete_cache[prefix.lower()]
-	new = random.choice(autocomplete_choices)
-	new = utils.clean_autocomplete_suggestion(new)
-	old = f"[{prefix};{stub}]"
-
-	title = title.replace(old, new)
-
-	capitalized = title.title()
-	# The str.title method also capitalizes any character after a single quote '.
-	# Manually fix these by cheking if the previous character was a single quote:
-	chars = []
-	for i, char in enumerate(capitalized):
-		if i > 0 and capitalized[i-1] in ("'", "`"):
-			chars.append(char.lower()) 
-		else:
-			chars.append(char)
-
-	title = "".join(chars)
-	return title
+	return title_case(title)
 
 def generate_name(nfirst_names=1, first_only=False):
 	"""Generate a random naming from behindthename.com.
