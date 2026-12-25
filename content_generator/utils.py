@@ -181,7 +181,7 @@ def cleanup_extra_whitespace(s):
         " .": ".",
         " \"": "\"",
         " !": "!",
-        " ?": ""
+        " ?": "?"
     }
 
     for old, replacement in punctuation.items():

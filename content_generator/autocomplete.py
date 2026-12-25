@@ -1,19 +1,48 @@
 # Fills date profile and love letter templates in data/ with random Google Search's autocomplete suggestions.
 
 
-import requests
+import logging
 import random
+import time
 from pathlib import Path
 
 import markdown
+import requests
 from bs4 import BeautifulSoup
 
 from content_generator import utils, gcs_utils
 from content_generator.env_config import FILE_ENUMERATE_PATTERN
 
 
-autocomplete_cache = gcs_utils.get_cached_autocomplete_suggestions()
+logger = logging.getLogger(__name__)
+
 SUGGEST_URL = "http://suggestqueries.google.com/complete/search"
+NAME_GENERATOR_URL = "https://www.behindthename.com/random/random.php"
+CACHE_TTL_SECONDS = 3600
+REQUEST_TIMEOUT_SECONDS = 10
+NAME_REQUEST_TIMEOUT_SECONDS = 5
+FALLBACK_FIRST_NAMES = ("Alex", "Jordan", "Sam", "Taylor", "Morgan", "Casey")
+FALLBACK_LAST_NAMES = ("Smith", "Lee", "Garcia", "Miller", "Patel", "Kim")
+
+_autocomplete_cache = None
+_cache_loaded_at = 0.0
+
+
+def get_autocomplete_cache(force_refresh=False):
+	"""Return the autocomplete cache, lazy-loading from GCS and refreshing after TTL."""
+	global _autocomplete_cache, _cache_loaded_at
+
+	now = time.monotonic()
+	if (
+		force_refresh
+		or _autocomplete_cache is None
+		or (now - _cache_loaded_at) >= CACHE_TTL_SECONDS
+	):
+		raw_cache = gcs_utils.get_cached_autocomplete_suggestions()
+		_autocomplete_cache = {k.lower(): v for k, v in raw_cache.items()}
+		_cache_loaded_at = now
+
+	return _autocomplete_cache
 
 
 def generate_letter(type_):
@@ -25,7 +54,7 @@ def generate_letter(type_):
 		dict: a dictionary containing the generated content as html and the template file used.
 	"""
 	if type_ == "date_profile":
-		profiles = list(Path("data/date_profiles/letters").glob(f"{FILE_ENUMERATE_PATTERN}.md"))
+		profiles = list(Path(utils.BASE / "data/date_profiles/letters").glob(f"{FILE_ENUMERATE_PATTERN}.md"))
 		template = random.choice(profiles)
 		body = fill_template(template)
 
@@ -34,8 +63,8 @@ def generate_letter(type_):
 
 		text = "#{}#\n\n{}".format(title, body)
 
-	else:
-		profiles = list(Path("data/love_letters/letters").glob(f"{FILE_ENUMERATE_PATTERN}.md"))
+	elif type_ == "love_letter":
+		profiles = list(Path(utils.BASE / "data/love_letters/letters").glob(f"{FILE_ENUMERATE_PATTERN}.md"))
 		template = random.choice(profiles)
 		body = fill_template(template)
 
@@ -46,20 +75,26 @@ def generate_letter(type_):
 
 		text = "{}\n\n{}".format(body, name)
 
+	else:
+		raise ValueError(f"Unsupported content type: {type_!r}")
+
 	text = utils.cleanup_extra_whitespace(text)
 	html = markdown.markdown(text.strip())
 	template = template.name
 
 	return {"html": html, "template": template}
 
-def splice_marker(inner, bold=True):
+def splice_marker(inner, bold=True, cache=None):
 	"""Replace one splice marker with an autocomplete suggestion.
 
 	Picks one of the marker's query cuts at random. Returns None when the cache
 	has nothing new to say, so the caller keeps the original phrase.
 	"""
+	if cache is None:
+		cache = get_autocomplete_cache()
+
 	prefix = random.choice(utils.marker_prefixes(inner))
-	choices = autocomplete_cache.get(prefix.lower()) or []
+	choices = cache.get(prefix.lower()) or []
 	if not choices:
 		return None
 
@@ -67,9 +102,10 @@ def splice_marker(inner, bold=True):
 	if not new or new.lower().strip() == prefix.lower().strip():
 		return None
 
-	# Suggestions come back lowercase. Match a query that opened a sentence.
+	# Suggestions come back lowercase. Match a query that opened a sentence
+	# without lowercasing internal proper nouns or "I".
 	if prefix[:1].isupper():
-		new = new.capitalize()
+		new = new[:1].upper() + new[1:]
 
 	if bold:
 		new = f"**{new}**"
@@ -93,39 +129,68 @@ def fill_template(template, splice_percentage=0.85):
 	chosen = set(random.sample(range(len(matches)), n))
 	return utils.render_markers(text, chosen, lambda inner: splice_marker(inner, bold=True))
 
-def get_autocomplete_suggestions(prefixes):
+def get_autocomplete_suggestions(prefixes, retries=2, backoff_seconds=0.5):
 	"""Get autocomplete suggestions for a list of query strings.
 	Args:
 		prefixes (list): list of strings to get autocomplete suggestions for
+		retries (int): retry attempts per prefix on transient errors
+		backoff_seconds (float): base delay between retries
 	Returns:
-		dict: a mapping of the query strings and the returned suggestions.
+		dict: a mapping of lowercased query strings to the returned suggestions.
 	"""
 	print("Refreshing cache file with {} prefixes".format(len(prefixes)))
 	totals = {}
 	for p in prefixes:
-		# Add a space to ensure the prefixes is fully contained in the resulting suggestions,
-		# ie. "I love to" will also result in suggestions such as "I love you",
-		# Whereas "I love to " keeps to orignal prefix in the response.
-		q = p + " " 
-		r = requests.get(SUGGEST_URL, params={"client":"firefox", "q":q})
+		key = p.lower()
+		# Add a space to ensure the prefix is fully contained in the resulting suggestions,
+		# i.e. "I love to" will also result in suggestions such as "I love you",
+		# whereas "I love to " keeps the original prefix in the response.
+		q = key + " "
+		for attempt in range(retries + 1):
+			try:
+				r = requests.get(
+					SUGGEST_URL,
+					params={"client": "firefox", "q": q},
+					timeout=REQUEST_TIMEOUT_SECONDS,
+				)
+				r.raise_for_status()
+				payload = r.json()
+				if (
+					not isinstance(payload, list)
+					or len(payload) < 2
+					or not isinstance(payload[1], list)
+				):
+					raise ValueError(f"Unexpected autocomplete response shape for {key!r}")
+				# The first item is the original query string, second is a list of suggestions.
+				totals[key] = payload[1]
+				break
+			except (requests.RequestException, ValueError) as exc:
+				if attempt < retries:
+					time.sleep(backoff_seconds * (2 ** attempt))
+				else:
+					logger.warning("Skipping prefix %r after %d attempts: %s", key, retries + 1, exc)
 
-		# The first item in the response is the original query string, second is a list of suggestions.
-		totals[p] = r.json()[1]  
-								 
+	if prefixes and not totals:
+		raise RuntimeError("Failed to fetch autocomplete suggestions for any prefix.")
+
 	return totals
 
 def refresh_and_upload_cache():
 	"""Refresh the suggestion cache and upload to Cloud Storage."""
+	global _autocomplete_cache, _cache_loaded_at
+
 	prefixes = utils.get_metadata_prefixes()
 	suggestion_cache = get_autocomplete_suggestions(prefixes)
 	gcs_utils.upload_autocomplete_cache(suggestion_cache)
+	_autocomplete_cache = suggestion_cache
+	_cache_loaded_at = time.monotonic()
 
 def title_case(title):
 	"""Title-case a line without capitalizing the letter after an apostrophe."""
 	capitalized = title.title()
 	chars = []
 	for i, char in enumerate(capitalized):
-		if i > 0 and capitalized[i - 1] in ("'", "`"):
+		if i > 0 and capitalized[i - 1] in ("'", "`", "\u2019"):
 			chars.append(char.lower())
 		else:
 			chars.append(char)
@@ -195,9 +260,23 @@ def generate_name(nfirst_names=1, first_only=False):
 	}
 	if first_only:
 		name_params["randomsurname"] = ""
-	r = requests.get("http://www.behindthename.com/random/random.php", params=name_params)
+	try:
+		r = requests.get(
+			NAME_GENERATOR_URL,
+			params=name_params,
+			timeout=NAME_REQUEST_TIMEOUT_SECONDS,
+		)
+		r.raise_for_status()
+		soup = BeautifulSoup(r.text, "html.parser")
+		names = [a.text.strip() for a in soup.find_all("a", class_="plain") if a.text.strip()]
+		if names:
+			return " ".join(names)
+		logger.warning("No names returned from behindthename.com; using fallback.")
+	except requests.RequestException as exc:
+		logger.warning("Failed to fetch random name from behindthename.com: %s", exc)
 
-	soup = BeautifulSoup(r.text, "html.parser")
-	names = [a.text for a in soup.find_all("a", class_="plain")]
-	return " ".join(names)
+	first_names = random.sample(FALLBACK_FIRST_NAMES, min(nfirst_names, len(FALLBACK_FIRST_NAMES)))
+	if first_only:
+		return " ".join(first_names)
+	return " ".join(first_names + [random.choice(FALLBACK_LAST_NAMES)])
 

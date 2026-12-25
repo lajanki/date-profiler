@@ -27,6 +27,10 @@ def test_keyword_cleanup():
     assert {utils.clean_autocomplete_suggestion(s) for s in suggestions} == set(expected)
 
 
+def test_cleanup_extra_whitespace_preserves_question_mark():
+    assert utils.cleanup_extra_whitespace("Really ? Yes ! Okay , fine .") == "Really? Yes! Okay, fine."
+
+
 def test_marker_helpers():
     assert utils.marker_prefixes("what will|make|me happy") == [
         "what will",
