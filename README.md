@@ -51,10 +51,10 @@ curl "127.0.0.1:5000/_refresh" -H "X-Appengine-Cron: 1"
 ### Maintenance tools
 The `tools` folder contains utility scripts for verifying the template profile and letter files:
 
-| command                                              | description                                                        |
-|------------------------------------------------------|--------------------------------------------------------------------|
-| `uv run python -m tools.helpers --find-invalids`     | Find tokens in metadata files not present in the matching template |
-| `uv run python -m tools.helpers --show-prefixes all` | Highlight all prefixes in templates                                |
+| command                                              | description                                                         |
+|------------------------------------------------------|---------------------------------------------------------------------|
+| `uv run python -m tools.helpers --find-invalids`     | Validate inline `[query\|rest]` markers in all templates and titles |
+| `uv run python -m tools.helpers --show-prefixes all` | Highlight inline splice markers in templates                        |
 |                                                      |                                                                    |
 
 

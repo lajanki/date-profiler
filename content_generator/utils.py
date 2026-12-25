@@ -78,14 +78,58 @@ def prefixes_in_text(text):
     return prefixes
 
 
-def get_metadata_prefixes():
+def validate_markers_in_text(text):
+    """Return a list of syntax errors for splice markers in `text`."""
+    errors = []
+    depth = 0
+    marker_start = None
+
+    for idx, char in enumerate(text):
+        if char == "[":
+            if depth > 0:
+                errors.append(f"nested '[' at offset {idx}")
+            else:
+                marker_start = idx
+            depth += 1
+        elif char == "]":
+            if depth == 0:
+                errors.append(f"unmatched ']' at offset {idx}")
+            else:
+                depth -= 1
+                if depth == 0:
+                    inner = text[marker_start + 1 : idx]
+                    try:
+                        marker_prefixes(inner)
+                    except ValueError as exc:
+                        errors.append(str(exc))
+                    marker_start = None
+        elif char == "|" and depth == 0:
+            errors.append(f"stray '|' outside splice marker at offset {idx}")
+
+    if depth > 0:
+        errors.append(f"unclosed '[' at offset {marker_start}")
+
+    return errors
+
+
+def get_template_files(pattern=None):
+    """Return (letters, profiles, titles_path) matching the given glob pattern."""
+    if pattern is None:
+        pattern = FILE_ENUMERATE_PATTERN
+    letters = sorted(BASE.glob(f"data/love_letters/letters/{pattern}.md"))
+    profiles = sorted(BASE.glob(f"data/date_profiles/letters/{pattern}.md"))
+    titles_path = BASE / "data" / "date_profiles" / "titles.txt"
+    return letters, profiles, titles_path
+
+
+def get_metadata_prefixes(pattern=None):
     """Get autocomplete queries from letter templates and profile titles.
+    Args:
+        pattern (str | None): optional glob stem pattern; defaults to FILE_ENUMERATE_PATTERN
     Return:
         list: unique queries, lowercased
     """
-    letters = list(BASE.glob(f"data/love_letters/letters/{FILE_ENUMERATE_PATTERN}.md"))
-    profiles = list(BASE.glob(f"data/date_profiles/letters/{FILE_ENUMERATE_PATTERN}.md"))
-    path_to_titles = BASE / "data" / "date_profiles" / "titles.txt"
+    letters, profiles, path_to_titles = get_template_files(pattern)
 
     prefixes = []
     for file_ in letters + profiles:
