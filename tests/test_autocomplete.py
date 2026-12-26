@@ -10,12 +10,16 @@ def test_get_autocomplete_suggestions_normalizes_keys_and_appends_space():
     """Queries append a trailing space and returned keys are lowercased."""
     query_strings = ["I love to", "How to cook"]
 
-    with patch("content_generator.autocomplete.requests.get") as mock_get:
+    with patch("content_generator.autocomplete.requests.Session") as mock_session_cls:
+        mock_get = mock_session_cls.return_value.__enter__.return_value.get
         mock_get.return_value.json.return_value = ["", ["suggestion1", "suggestion2"]]
         result = autocomplete.get_autocomplete_suggestions(query_strings)
 
+        mock_session_cls.assert_called_once_with()
         expected_queries = {q.lower() for q in query_strings}
         for call in mock_get.call_args_list:
+            assert call.args[0] == autocomplete.SUGGEST_URL
+            assert call.args[0].startswith("https://")
             params = call.kwargs["params"]
             assert params["q"].endswith(" ")
             assert params["q"].strip() in expected_queries
@@ -38,7 +42,8 @@ def test_get_autocomplete_suggestions_skips_single_failure():
         resp.json = lambda: [q, ["ok suggestion"]]
         return resp
 
-    with patch("content_generator.autocomplete.requests.get", side_effect=side_effect):
+    with patch("content_generator.autocomplete.requests.Session") as mock_session_cls:
+        mock_session_cls.return_value.__enter__.return_value.get.side_effect = side_effect
         result = autocomplete.get_autocomplete_suggestions(
             ["bad", "good"], retries=0, backoff_seconds=0
         )
@@ -47,10 +52,10 @@ def test_get_autocomplete_suggestions_skips_single_failure():
 
 
 def test_get_autocomplete_suggestions_raises_when_all_fail():
-    with patch(
-        "content_generator.autocomplete.requests.get",
-        side_effect=requests.RequestException("down"),
-    ):
+    with patch("content_generator.autocomplete.requests.Session") as mock_session_cls:
+        mock_session_cls.return_value.__enter__.return_value.get.side_effect = (
+            requests.RequestException("down")
+        )
         with pytest.raises(RuntimeError):
             autocomplete.get_autocomplete_suggestions(
                 ["only one"], retries=0, backoff_seconds=0

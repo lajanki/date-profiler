@@ -16,7 +16,7 @@ from content_generator.env_config import FILE_ENUMERATE_PATTERN
 
 logger = logging.getLogger(__name__)
 
-SUGGEST_URL = "http://suggestqueries.google.com/complete/search"
+SUGGEST_URL = "https://suggestqueries.google.com/complete/search"
 NAME_GENERATOR_URL = "https://www.behindthename.com/random/random.php"
 CACHE_TTL_SECONDS = 3600
 REQUEST_TIMEOUT_SECONDS = 10
@@ -140,35 +140,36 @@ def get_autocomplete_suggestions(prefixes, retries=2, backoff_seconds=0.5):
 	"""
 	print("Refreshing cache file with {} prefixes".format(len(prefixes)))
 	totals = {}
-	for p in prefixes:
-		key = p.lower()
-		# Add a space to ensure the prefix is fully contained in the resulting suggestions,
-		# i.e. "I love to" will also result in suggestions such as "I love you",
-		# whereas "I love to " keeps the original prefix in the response.
-		q = key + " "
-		for attempt in range(retries + 1):
-			try:
-				r = requests.get(
-					SUGGEST_URL,
-					params={"client": "firefox", "q": q},
-					timeout=REQUEST_TIMEOUT_SECONDS,
-				)
-				r.raise_for_status()
-				payload = r.json()
-				if (
-					not isinstance(payload, list)
-					or len(payload) < 2
-					or not isinstance(payload[1], list)
-				):
-					raise ValueError(f"Unexpected autocomplete response shape for {key!r}")
-				# The first item is the original query string, second is a list of suggestions.
-				totals[key] = payload[1]
-				break
-			except (requests.RequestException, ValueError) as exc:
-				if attempt < retries:
-					time.sleep(backoff_seconds * (2 ** attempt))
-				else:
-					logger.warning("Skipping prefix %r after %d attempts: %s", key, retries + 1, exc)
+	with requests.Session() as session:
+		for p in prefixes:
+			key = p.lower()
+			# Add a space to ensure the prefix is fully contained in the resulting suggestions,
+			# i.e. "I love to" will also result in suggestions such as "I love you",
+			# whereas "I love to " keeps the original prefix in the response.
+			q = key + " "
+			for attempt in range(retries + 1):
+				try:
+					r = session.get(
+						SUGGEST_URL,
+						params={"client": "firefox", "q": q},
+						timeout=REQUEST_TIMEOUT_SECONDS,
+					)
+					r.raise_for_status()
+					payload = r.json()
+					if (
+						not isinstance(payload, list)
+						or len(payload) < 2
+						or not isinstance(payload[1], list)
+					):
+						raise ValueError(f"Unexpected autocomplete response shape for {key!r}")
+					# The first item is the original query string, second is a list of suggestions.
+					totals[key] = payload[1]
+					break
+				except (requests.RequestException, ValueError) as exc:
+					if attempt < retries:
+						time.sleep(backoff_seconds * (2 ** attempt))
+					else:
+						logger.warning("Skipping prefix %r after %d attempts: %s", key, retries + 1, exc)
 
 	if prefixes and not totals:
 		raise RuntimeError("Failed to fetch autocomplete suggestions for any prefix.")
