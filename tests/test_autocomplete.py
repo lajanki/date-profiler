@@ -14,10 +14,11 @@ def test_get_autocomplete_suggestions_normalizes_keys_and_appends_space():
         mock_get.return_value.json.return_value = ["", ["suggestion1", "suggestion2"]]
         result = autocomplete.get_autocomplete_suggestions(query_strings)
 
+        expected_queries = {q.lower() for q in query_strings}
         for call in mock_get.call_args_list:
             params = call.kwargs["params"]
             assert params["q"].endswith(" ")
-            assert params["q"].strip() in query_strings
+            assert params["q"].strip() in expected_queries
             assert call.kwargs["timeout"] == autocomplete.REQUEST_TIMEOUT_SECONDS
 
     assert result == {

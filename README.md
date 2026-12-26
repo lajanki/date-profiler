@@ -5,7 +5,7 @@ https://date-profiler-dot-webhost-common.appspot.com/
 
 
 ## About
-A set of profile templates from `data/date_profiles` directory with marked phrases to be used as search terms is randomly filled using Google Search autocomplete API http://suggestqueries.google.com/complete/search:
+A set of profile templates from `data/date_profiles` directory with marked phrases to be used as search terms is randomly filled using Google Search autocomplete API `suggestqueries.google.com/complete/search`
 
 ![Google search](/static/img/google_search_friends_tell_me.png)
 
@@ -29,33 +29,23 @@ Hosted on Google App Engine.
 
 
 ## Running locally
-This project is managed through `uv`
- * https://docs.astral.sh/uv/
+This project is managed with [uv](https://docs.astral.sh/uv/)
 
 
-Install Python packages with  
-```shell
-uv sync
-```  
-Then, run in localhost with
+Run in localhost with
 ```shell
 uv run flask --app main:app run
 ```
 
-Request for refreshing the autocomplete suggestion cache can then be sent with `curl`:
-```shell
-curl "127.0.0.1:5000/_refresh" -H "X-Appengine-Cron: 1"
-```
-
 
 ### Maintenance tools
-The `tools` folder contains utility scripts for verifying the template profile and letter files:
+The `tools` folder contains utility scripts for validating templates and refreshing the cache:
 
 | command                                              | description                                                         |
 |------------------------------------------------------|---------------------------------------------------------------------|
 | `uv run python -m tools.helpers --find-invalids`     | Validate inline `[query\|rest]` markers in all templates and titles |
 | `uv run python -m tools.helpers --show-prefixes all` | Highlight inline splice markers in templates                        |
-|                                                      |                                                                    |
+| `uv run python -m tools.helpers --refresh-cache`     | Refresh the autocomplete cache and upload it to Cloud Storage       |
 
 
 ## Unit tests
@@ -65,4 +55,4 @@ uv run pytest
 ```
 
 ## Deploy to Google App Engine
-Production deployment is done via GitHub Actions.
+Production deployment is managed via GitHub Actions.

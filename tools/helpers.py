@@ -1,4 +1,4 @@
-"""Maintenance helpers for inspecting and validating inline splice markers."""
+"""Maintenance helpers for inspecting templates and refreshing the cache."""
 
 import argparse
 import re
@@ -6,7 +6,7 @@ import sys
 
 from termcolor import colored
 
-from content_generator import utils
+from content_generator import autocomplete, utils
 
 
 def parse_ordinal(filename):
@@ -83,7 +83,12 @@ def show_template_prefixes(category="all"):
         print()
 
 
-if __name__ == "__main__":
+def refresh_cache():
+    """Refresh the autocomplete cache and upload it to Cloud Storage."""
+    autocomplete.refresh_and_upload_cache()
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--find-invalids",
@@ -96,11 +101,25 @@ if __name__ == "__main__":
         metavar="category",
         help="Highlight inline splice markers in each template.",
     )
-    args = parser.parse_args()
+    parser.add_argument(
+        "--refresh-cache",
+        action="store_true",
+        help="Refresh the autocomplete cache and upload it to Cloud Storage.",
+    )
+    args = parser.parse_args(argv)
 
     if args.find_invalids:
-        sys.exit(1 if find_invalid() else 0)
-    elif args.show_prefixes:
+        return 1 if find_invalid() else 0
+    if args.show_prefixes:
         show_template_prefixes(args.show_prefixes)
-    else:
-        parser.print_help()
+        return 0
+    if args.refresh_cache:
+        refresh_cache()
+        return 0
+
+    parser.print_help()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
