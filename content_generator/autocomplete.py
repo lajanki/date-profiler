@@ -1,4 +1,5 @@
-# Fills date profile and love letter templates in data/ with random Google Search's autocomplete suggestions.
+# Fills date profile and love letter templates in data/ with
+# random Google Search's autocomplete suggestions.
 
 
 import logging
@@ -112,20 +113,20 @@ def splice_marker(inner, bold=True, cache=None):
 	return new
 
 
-def fill_template(template, splice_percentage=0.85):
+def fill_template(template, splice_rate=0.85):
 	"""Fill a templated date profile or love letter.
 
-	About `splice_percentage` of the `[query|rest]` markers are replaced with
+	About `splice_rate` of the `[query|rest]` markers are replaced with
 	autocomplete suggestions. The rest are written as the original phrase.
 	Args:
 		template (str): path to template file
-		splice_percentage (float): fraction of markers to pass to autocomplete
+		splice_rate (float): fraction of markers to pass to autocomplete
 	Returns:
 		str: the filled template
 	"""
 	text = Path(template).read_text()
 	matches = list(utils.SPAN_RE.finditer(text))
-	n = int(splice_percentage * len(matches))
+	n = int(splice_rate * len(matches))
 	chosen = set(random.sample(range(len(matches)), n))
 	return utils.render_markers(text, chosen, lambda inner: splice_marker(inner, bold=True))
 

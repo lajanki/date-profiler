@@ -1,4 +1,4 @@
-"""Maintenance helpers for inspecting templates and refreshing the cache."""
+# Maintenance helpers for inspecting templates and refreshing the cache.
 
 import argparse
 import re

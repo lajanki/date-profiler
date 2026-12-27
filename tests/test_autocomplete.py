@@ -74,7 +74,7 @@ def test_fill_template_replaces_inline_markers(tmp_path):
     }
 
     with patch("content_generator.autocomplete.get_autocomplete_cache", return_value=cache):
-        result = autocomplete.fill_template(template_path, splice_percentage=1.0)
+        result = autocomplete.fill_template(template_path, splice_rate=1.0)
 
     assert result == "This is a sample with **suggestion1** and **suggestion2**."
 
@@ -84,7 +84,7 @@ def test_fill_template_zero_splice_keeps_plain_text(tmp_path):
     template_path.write_text("I need [what will|make|me happy] today.")
 
     with patch("content_generator.autocomplete.get_autocomplete_cache", return_value={}):
-        result = autocomplete.fill_template(template_path, splice_percentage=0.0)
+        result = autocomplete.fill_template(template_path, splice_rate=0.0)
 
     assert result == "I need what will make me happy today."
 
