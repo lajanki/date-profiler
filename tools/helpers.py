@@ -1,140 +1,125 @@
-# A collection of maintenance related helper functions with a runnable entrypoint.
+# Maintenance helpers for inspecting templates and refreshing the cache.
 
-
-import json
-import os.path
 import argparse
+import re
+import sys
 
-import pprint
 from termcolor import colored
-from pathlib import Path
 
-from content_generator import utils
-
-
-letter_metadata = list(Path("data/love_letters/metadata").glob("*.txt"))
-letters = list(Path("data/love_letters/letters").glob("*.md"))
-profiles_metadata = list(Path("data/date_profiles/metadata").glob("*.txt"))
-profiles = list(Path("data/date_profiles/letters").glob("*.md"))
+from content_generator import autocomplete, utils
 
 
-def find_invalid(template):
-	"""Find invalid entries in the metadata file for a given letter template:
-	 * entries where prefix + stub is not in the template
-	 * entries containing the delimiter character ; in either the prefix or stub
-	Arg:
-		template (string): path to template file
-	"""
-	with open(template) as f:
-		text = f.read()
+def parse_ordinal(filename):
+    """Sort filenames numerically by embedded digits (e.g. date_profile14.md -> 14)."""
+    digits = re.findall(r"\d+", filename)
+    return int(digits[0]) if digits else 0
 
-	# open metadata file based on template filename
-	template_folder = template.parent
-	metadata_file = template_folder / ".." / "metadata" / f"{template.stem}.txt"
 
-	with open(metadata_file) as f:
-		metadata = [row for row in f.readlines() if row.strip()]  # exclude empty rows
-		metadata = list(map(str.rstrip, metadata))
+def find_invalid():
+    """Validate inline splice markers across all templates and titles.
 
-	DELIMITER = ";"
-	invalid = []
-	for token in metadata:
-		# does the token contain the delimiter character?
-		if DELIMITER not in token:
-			invalid.append(token)
-			continue
+    Returns:
+        int: number of files containing invalid markup
+    """
+    letters, profiles, titles_path = utils.get_template_files(pattern="*")
+    all_files = sorted(letters + profiles, key=lambda p: (p.parent.parent.name, parse_ordinal(p.name)))
+    all_files.append(titles_path)
 
-		prefix, stub = utils.split_metadata_token(token)
-		substr = "{} {}".format(prefix, stub).strip()  # stub may be empty, in that case strip the extra whitespace
+    invalid_files = 0
+    for path in all_files:
+        text = path.read_text()
+        errors = utils.validate_markers_in_text(text)
+        if path == titles_path:
+            lines = [line for line in text.splitlines() if line.strip()]
+            seen = set()
+            for line_no, line in enumerate(lines, start=1):
+                if line in seen:
+                    errors.append(f"duplicate title on line {line_no}: {line!r}")
+                seen.add(line)
 
-		if substr not in text or DELIMITER in prefix or DELIMITER in stub:
-			invalid.append(token)
+        if errors:
+            invalid_files += 1
+            print(f"{path.relative_to(utils.BASE)}:")
+            for err in errors:
+                print(f"  - {err}")
 
-	if invalid:
-		print(os.path.basename(template))
-		print("Found the following invalid entries:")
-		pprint.pprint(invalid)
+    if not invalid_files:
+        print(f"All {len(all_files)} files are valid.")
+    return invalid_files
+
+
+def highlight_markers(text):
+    """Colorize splice markers: query segments in red, tail segment in cyan."""
+    def repl(match):
+        inner = match.group(1)
+        parts = utils.marker_parts(inner)
+        if len(parts) < 2:
+            return colored(match.group(0), "yellow")
+        prefix_part = "|".join(parts[:-1])
+        tail_part = parts[-1]
+        if tail_part:
+            return f"[{colored(prefix_part, 'red')}|{colored(tail_part, 'cyan')}]"
+        return f"[{colored(prefix_part, 'red')}|]"
+
+    return utils.SPAN_RE.sub(repl, text)
+
 
 def show_template_prefixes(category="all"):
-	"""Print a colored visualization of each letter and profile template with
-	prefixes highlighted in red similar to grep.
-	"""
-	# TODO: handle overlapping prefixes
-	def parse_ordinal(filename):
-		"""Custom key function for sorting the list of metadata and letter files:
-		parses the numerical value from the filename to an int.
-		eg. date_profile14.md -> 14
-		The default, alphabetical sort would not keep 1 and 2 digit numbers in order.
-		"""
-		digits = [c for c in filename if c.isdigit()]
-		return int("".join(digits))
-		
-	# Sort the file lists, so they're iterated in the same order
-	letter_metadata.sort(key=lambda path: parse_ordinal(path.name))
-	letters.sort(key=lambda path: parse_ordinal(path.name))
-	profiles_metadata.sort(key=lambda path: parse_ordinal(path.name))
-	profiles.sort(key=lambda path: parse_ordinal(path.name))
+    """Print each template with inline autocomplete markers highlighted."""
+    letters, profiles, _ = utils.get_template_files(pattern="*")
+    letters.sort(key=lambda p: parse_ordinal(p.name))
+    profiles.sort(key=lambda p: parse_ordinal(p.name))
 
-	# Setup template and metadata files to iterate based on the category input
-	metadata_files = letter_metadata + profiles_metadata
-	template_files = letters + profiles
+    if category == "date_profiles":
+        template_files = profiles
+    elif category == "love_letters":
+        template_files = letters
+    else:
+        template_files = letters + profiles
 
-	if category == "date_profiles":
-		metadata_files = profiles_metadata
-		template_files = profiles
-
-	elif category == "love_letters":
-		metadata_files = letter_metadata
-		template_files = letters
-
-	for idx, metadata_file in enumerate(metadata_files):
-		prefixes = []
-		with open(metadata_file) as f:
-			metadata = [row for row in f.readlines() if row.strip()]
-			metadata = list(map(str.rstrip, metadata))
-
-			for token in metadata:
-				prefix, _ = utils.split_metadata_token(token)
-				prefixes.append(prefix)
-
-		prefixes = list(set(prefixes))
-
-		# read the corresponding template file
-		with open(template_files[idx]) as f:
-			template = f.read()
-
-		for prefix in prefixes:
-			colored_prefix = colored(prefix, "red")
-			template = template.replace(prefix, colored_prefix)
-
-		# print the result
-		name = os.path.basename(template_files[idx])
-		print(name)
-		print(template)
-		print()
+    for template_file in template_files:
+        print(template_file.name)
+        print(highlight_markers(template_file.read_text()))
+        print()
 
 
-if __name__ == "__main__":
+def refresh_cache():
+    """Refresh the autocomplete cache and upload it to Cloud Storage."""
+    autocomplete.refresh_and_upload_cache()
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--find-invalids",
         action="store_true",
-        help="Display metadata content with no match in the templates",
+        help="Validate inline splice markers across all templates and titles.",
     )
     parser.add_argument(
         "--show-prefixes",
         choices=["all", "date_profiles", "love_letters"],
         metavar="category",
-        help="Highlight prefixes in each template similar to grep.",
+        help="Highlight inline splice markers in each template.",
     )
-    args = parser.parse_args()
+    parser.add_argument(
+        "--refresh-cache",
+        action="store_true",
+        help="Refresh the autocomplete cache and upload it to Cloud Storage.",
+    )
+    args = parser.parse_args(argv)
 
     if args.find_invalids:
-        date_profiles = list(Path("data/date_profiles/letters").glob("*.md"))
-        love_letters = list(Path("data/love_letters/letters").glob("*.md"))
-
-        for template in date_profiles + love_letters:
-            find_invalid(template)
-
-    elif args.show_prefixes:
+        return 1 if find_invalid() else 0
+    if args.show_prefixes:
         show_template_prefixes(args.show_prefixes)
+        return 0
+    if args.refresh_cache:
+        refresh_cache()
+        return 0
+
+    parser.print_help()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
